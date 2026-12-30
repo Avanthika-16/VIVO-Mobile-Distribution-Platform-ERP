@@ -1,0 +1,959 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// ENUMS
+// ============================================================================
+
+enum BranchType {
+  STORE
+  WAREHOUSE
+}
+
+enum DepartmentType {
+  WAREHOUSE
+  WHOLESALE
+  RETAIL
+}
+
+enum BuyingRequestStatus {
+  PENDING
+  APPROVED
+  PARTIAL
+  DISPATCHED
+  REJECTED
+}
+
+enum DeptTransferStatus {
+  PENDING
+  APPROVED
+  DISPATCHED
+  IN_TRANSIT
+  PARTIAL_RECEIVED
+  RECEIVED
+  DISCREPANCY
+  REJECTED
+}
+
+enum UserRole {
+  MANAGEMENT
+  CASHIER
+  WHOLESALE
+  WAREHOUSE
+}
+
+enum PartyType {
+  CUSTOMER
+  DEALER
+  SUPPLIER
+}
+
+enum SalesChannel {
+  RETAIL
+  DEALER
+}
+
+enum DeviceState {
+  AVAILABLE
+  RESERVED
+  AT_DEALER
+  SOLD
+  IN_TRANSIT
+  ON_HOLD
+}
+
+enum BarcodeSource {
+  MANUFACTURER
+  SYSTEM_GENERATED
+}
+
+enum TransferStatus {
+  SENT
+  RECEIVED
+  MISSING
+}
+
+enum PurchaseOrderStatus {
+  DRAFT
+  ISSUED
+  PARTIAL_RECEIVED
+  RECEIVED
+  CANCELLED
+}
+
+enum SalesOrderStatus {
+  QUOTATION
+  PENDING_APPROVAL
+  CONFIRMED
+  PARTIAL_DISPATCHED
+  DISPATCHED
+  CANCELLED
+}
+
+enum ReservationStatus {
+  ACTIVE
+  RELEASED
+  FULFILLED
+  EXPIRED
+}
+
+enum InvoiceStatus {
+  UNPAID
+  PARTIAL
+  PAID
+  CANCELLED
+  CREDIT_NOTE
+}
+
+enum PaymentMethod {
+  CASH
+  UPI
+}
+
+enum ReturnOutcome {
+  PENDING
+  REFUND
+  EXCHANGE
+  WARRANTY_REPAIR
+  CREDIT_NOTE
+  REJECTED
+}
+
+enum ApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+// ============================================================================
+// 1. BRANCH
+// ============================================================================
+
+model Branch {
+  branch_id  String     @id @default(uuid())
+  name       String     @unique
+  code       String     @unique
+  type       BranchType
+  address    String
+  phone      String?
+  is_active  Boolean    @default(true)
+  created_at DateTime   @default(now())
+  updated_at DateTime   @updatedAt
+
+  users             User[]
+  purchase_orders   PurchaseOrder[]
+  purchase_receipts PurchaseReceipt[]
+  devices           Device[]
+  movements_from    StockMovement[]  @relation("MovementFromBranch")
+  movements_to      StockMovement[]  @relation("MovementToBranch")
+  transfers_from    Transfer[]       @relation("TransferFromBranch")
+  transfers_to      Transfer[]       @relation("TransferToBranch")
+  sales_orders      SalesOrder[]
+  invoices          Invoice[]
+  shifts            Shift[]
+  accessory_stocks  AccessoryStock[]
+
+  @@index([type, is_active])
+}
+
+// ============================================================================
+// 2. USER
+// ============================================================================
+
+model Role {
+  role_id     String   @id @default(uuid())
+  name        String   @unique
+  slug        String   @unique
+  base_role   UserRole @default(WAREHOUSE)
+  description String?
+  permissions Json     @default("[]")
+  is_system   Boolean  @default(false)
+  is_active   Boolean  @default(true)
+  created_at  DateTime @default(now())
+  updated_at  DateTime @updatedAt
+
+  users User[]
+}
+
+model User {
+  user_id            String   @id @default(uuid())
+  name               String
+  email              String   @unique
+  password_hash      String
+  role               UserRole
+  custom_role_id     String?
+  module_permissions Json?
+  branch_id          String
+  is_active          Boolean  @default(true)
+  created_at         DateTime @default(now())
+  updated_at         DateTime @updatedAt
+
+  branch              Branch             @relation(fields: [branch_id], references: [branch_id])
+  custom_role         Role?              @relation(fields: [custom_role_id], references: [role_id])
+  created_orders      SalesOrder[]       @relation("OrderCreatedBy")
+  approved_orders     SalesOrder[]       @relation("OrderApprovedBy")
+  dispatches          DispatchLine[]     @relation("DispatchedBy")
+  shifts              Shift[]
+  audit_logs          AuditLog[]
+  requested_approvals DiscountApproval[] @relation("ApprovalRequestedBy")
+  decided_approvals   DiscountApproval[] @relation("ApprovalDecidedBy")
+  purchase_orders     PurchaseOrder[]    @relation("POCreatedBy")
+  stock_movements     StockMovement[]    @relation("MovementPerformedBy")
+  barcode_prints      BarcodePrintLog[]
+
+  @@index([role, branch_id])
+}
+
+// ============================================================================
+// 3. PARTY (Customers, Dealers, Suppliers)
+// ============================================================================
+
+model Party {
+  party_id           String    @id @default(uuid())
+  type               PartyType
+  name               String
+  phone              String
+  email              String?
+  address            String?
+  gstin              String?
+  credit_limit       Decimal   @default(0) @db.Decimal(14, 2)
+  payment_terms_days Int       @default(0)
+  is_active          Boolean   @default(true)
+  created_at         DateTime  @default(now())
+  updated_at         DateTime  @updatedAt
+
+  purchase_orders   PurchaseOrder[]
+  purchase_receipts PurchaseReceipt[]
+  sales_orders      SalesOrder[]
+  invoices          Invoice[]
+  payments          Payment[]
+  dealer_devices    Device[]          @relation("DealerDevices")
+  dealer_movements  StockMovement[]   @relation("MovementDealer")
+  dealer_prices     DealerPrice[]
+
+  @@index([type, name])
+  @@index([phone])
+}
+
+// ============================================================================
+// 4. SKU
+// ============================================================================
+
+model SKU {
+  sku_id              String   @id @default(uuid())
+  variant_code        String   @unique
+  brand               String   @default("Vivo")
+  model               String
+  category            String   @default("Smartphone")
+  ram                 String
+  storage             String
+  colour              String
+  description         String?
+  is_accessory        Boolean  @default(false)
+  low_stock_threshold Int      @default(3)
+  tax_rate            Decimal  @default(18.00) @db.Decimal(5, 2)
+  cost_price          Decimal  @db.Decimal(14, 2)
+  store_price         Decimal? @db.Decimal(14, 2)
+  discount_pct        Decimal  @default(0) @db.Decimal(5, 2)
+  is_active           Boolean  @default(true)
+  created_at   DateTime @default(now())
+  updated_at   DateTime @updatedAt
+
+  price_rules          PriceRule[]
+  devices              Device[]
+  stock_movements      StockMovement[]
+  order_lines          OrderLine[]
+  purchase_order_lines PurchaseOrderLine[]
+  accessory_stocks     AccessoryStock[]
+  dealer_prices        DealerPrice[]
+
+  @@index([brand, model])
+}
+
+model AccessoryStock {
+  id         String   @id @default(uuid())
+  sku_id     String
+  branch_id  String
+  qty        Int      @default(0)
+  updated_at DateTime @updatedAt
+
+  sku    SKU    @relation(fields: [sku_id], references: [sku_id])
+  branch Branch @relation(fields: [branch_id], references: [branch_id])
+
+  @@unique([sku_id, branch_id])
+}
+
+// ============================================================================
+// 5. PRICE RULE
+// ============================================================================
+
+model PriceRule {
+  rule_id    String       @id @default(uuid())
+  sku_id     String
+  channel    SalesChannel
+  min_qty    Int          @default(1)
+  price      Decimal      @db.Decimal(14, 2)
+  valid_from DateTime     @default(now())
+  valid_to   DateTime?
+  is_active  Boolean      @default(true)
+  created_at DateTime     @default(now())
+
+  sku SKU @relation(fields: [sku_id], references: [sku_id])
+
+  @@index([sku_id, channel, min_qty, valid_from])
+}
+
+// ============================================================================
+// PURCHASE ORDER (supports Supplier PO management)
+// ============================================================================
+
+model PurchaseOrder {
+  po_id        String              @id @default(uuid())
+  po_number    String              @unique
+  supplier_id  String
+  branch_id    String
+  status       PurchaseOrderStatus @default(ISSUED)
+  total_amount Decimal             @db.Decimal(14, 2)
+  notes        String?
+  created_by   String
+  created_at   DateTime            @default(now())
+  updated_at   DateTime            @updatedAt
+
+  supplier Party               @relation(fields: [supplier_id], references: [party_id])
+  branch   Branch              @relation(fields: [branch_id], references: [branch_id])
+  creator  User                @relation("POCreatedBy", fields: [created_by], references: [user_id])
+  lines    PurchaseOrderLine[]
+  receipts PurchaseReceipt[]
+
+  @@index([supplier_id, status])
+  @@index([branch_id])
+}
+
+model PurchaseOrderLine {
+  po_line_id   String  @id @default(uuid())
+  po_id        String
+  sku_id       String
+  qty          Int
+  received_qty Int     @default(0)
+  unit_cost    Decimal @db.Decimal(14, 2)
+
+  purchase_order PurchaseOrder @relation(fields: [po_id], references: [po_id], onDelete: Cascade)
+  sku            SKU           @relation(fields: [sku_id], references: [sku_id])
+}
+
+// ============================================================================
+// 6. PURCHASE RECEIPT
+// ============================================================================
+
+model PurchaseReceipt {
+  receipt_id       String   @id @default(uuid())
+  po_id            String?
+  supplier_id      String
+  branch_id        String
+  supplier_bill_no String
+  bill_amount      Decimal  @default(0) @db.Decimal(14, 2)
+  paid_amount      Decimal  @default(0) @db.Decimal(14, 2)
+  attachment_url   String?
+  received_at      DateTime @default(now())
+  accepted_count   Int      @default(0)
+  held_count       Int      @default(0)
+  notes            String?
+  created_at       DateTime @default(now())
+
+  purchase_order PurchaseOrder? @relation(fields: [po_id], references: [po_id])
+  supplier       Party          @relation(fields: [supplier_id], references: [party_id])
+  branch         Branch         @relation(fields: [branch_id], references: [branch_id])
+  devices        Device[]
+
+  @@unique([supplier_id, supplier_bill_no])
+  @@index([branch_id, received_at])
+}
+
+// ============================================================================
+// 7. DEVICE (one record per physical handset)
+// ============================================================================
+
+model Device {
+  device_id            String         @id @default(uuid())
+  sku_id               String
+  branch_id            String
+  current_department   DepartmentType @default(WAREHOUSE)
+  dealer_id            String?
+  receipt_id           String?
+  state                DeviceState    @default(AVAILABLE)
+  serial_number        String?        @unique
+  barcode              String?        @unique
+  barcode_source       BarcodeSource?
+  barcode_generated_at DateTime?
+  cost_snapshot        Decimal        @db.Decimal(14, 2)
+  hold_reason          String?
+  warranty_start       DateTime?
+  warranty_end         DateTime?
+  created_at           DateTime       @default(now())
+  updated_at           DateTime       @updatedAt
+
+  sku                  SKU              @relation(fields: [sku_id], references: [sku_id])
+  branch               Branch           @relation(fields: [branch_id], references: [branch_id])
+  dealer               Party?           @relation("DealerDevices", fields: [dealer_id], references: [party_id])
+  receipt              PurchaseReceipt? @relation(fields: [receipt_id], references: [receipt_id])
+  imeis                DeviceIMEI[]
+  stock_movements      StockMovement[]
+  transfers            Transfer[]
+  dept_transfer_items  DepartmentTransferItem[]
+  reservations         Reservation[]
+  dispatch_lines       DispatchLine[]
+  invoice_lines        InvoiceLine[]
+  return_claims        ReturnClaim[]    @relation("ReturnedDevice")
+  replacement_in       ReturnClaim[]    @relation("ReplacementDevice")
+  barcode_prints       BarcodePrintLog[]
+
+  @@index([branch_id, state])
+  @@index([dealer_id, state])
+  @@index([sku_id, branch_id, state])
+  @@index([created_at])
+}
+
+model BarcodePrintLog {
+  print_id   String   @id @default(uuid())
+  device_id  String
+  barcode    String
+  printed_by String?
+  copies     Int      @default(1)
+  action     String   @default("PRINT")
+  printed_at DateTime @default(now())
+
+  device Device @relation(fields: [device_id], references: [device_id], onDelete: Cascade)
+  actor  User?  @relation(fields: [printed_by], references: [user_id])
+
+  @@index([device_id, printed_at])
+  @@index([printed_at])
+}
+
+model DealerPrice {
+  dealer_price_id String   @id @default(uuid())
+  party_id        String
+  sku_id          String
+  price           Decimal  @db.Decimal(14, 2)
+  discount_pct    Decimal  @default(0) @db.Decimal(5, 2)
+  is_active       Boolean  @default(true)
+  created_at      DateTime @default(now())
+  updated_at      DateTime @updatedAt
+
+  party Party @relation(fields: [party_id], references: [party_id], onDelete: Cascade)
+  sku   SKU   @relation(fields: [sku_id], references: [sku_id], onDelete: Cascade)
+
+  @@unique([party_id, sku_id])
+}
+
+// ============================================================================
+// 8. DEVICE IMEI (unique globally across all handsets & slots)
+// ============================================================================
+
+model DeviceIMEI {
+  imei_id    String   @id @default(uuid())
+  device_id  String
+  imei       String   @unique
+  slot_no    Int
+  created_at DateTime @default(now())
+
+  device Device @relation(fields: [device_id], references: [device_id], onDelete: Cascade)
+
+  @@unique([device_id, slot_no])
+  @@index([imei])
+}
+
+// ============================================================================
+// 9. STOCK MOVEMENT
+// ============================================================================
+
+model StockMovement {
+  movement_id  String   @id @default(uuid())
+  device_id    String?
+  sku_id       String
+  qty          Int      @default(1)
+  from_branch  String?
+  to_branch    String?
+  dealer_id    String?
+  source_type  String
+  source_id    String
+  performed_by String?
+  notes        String?
+  moved_at     DateTime @default(now())
+  reverses_id  String?
+
+  device      Device?        @relation(fields: [device_id], references: [device_id])
+  sku         SKU            @relation(fields: [sku_id], references: [sku_id])
+  fromBranch  Branch?        @relation("MovementFromBranch", fields: [from_branch], references: [branch_id])
+  toBranch    Branch?        @relation("MovementToBranch", fields: [to_branch], references: [branch_id])
+  dealer      Party?         @relation("MovementDealer", fields: [dealer_id], references: [party_id])
+  actor       User?          @relation("MovementPerformedBy", fields: [performed_by], references: [user_id])
+  reverses    StockMovement? @relation("MovementReversal", fields: [reverses_id], references: [movement_id])
+  reversed_by StockMovement[] @relation("MovementReversal")
+
+  @@index([device_id, moved_at])
+  @@index([sku_id, moved_at])
+  @@index([source_type, source_id])
+}
+
+// ============================================================================
+// 10. TRANSFER
+// ============================================================================
+
+model Transfer {
+  transfer_id String         @id @default(uuid())
+  device_id   String
+  from_branch String
+  to_branch   String
+  status      TransferStatus @default(SENT)
+  sent_at     DateTime       @default(now())
+  received_at DateTime?
+  notes       String?
+
+  device     Device @relation(fields: [device_id], references: [device_id])
+  fromBranch Branch @relation("TransferFromBranch", fields: [from_branch], references: [branch_id])
+  toBranch   Branch @relation("TransferToBranch", fields: [to_branch], references: [branch_id])
+
+  @@index([status, from_branch, to_branch])
+  @@index([device_id])
+}
+
+// ============================================================================
+// 11. SALES ORDER (Wholesale Quotations & Orders)
+// ============================================================================
+
+model SalesOrder {
+  order_id        String           @id @default(uuid())
+  order_number    String           @unique
+  party_id        String
+  branch_id       String
+  status          SalesOrderStatus @default(CONFIRMED)
+  notes           String?
+  total_amount    Decimal          @default(0) @db.Decimal(14, 2)
+  created_at      DateTime         @default(now())
+  updated_at      DateTime         @updatedAt
+  created_by      String
+  approved_by     String?
+  approved_at     DateTime?
+
+  party    Party       @relation(fields: [party_id], references: [party_id])
+  branch   Branch      @relation(fields: [branch_id], references: [branch_id])
+  creator  User        @relation("OrderCreatedBy", fields: [created_by], references: [user_id])
+  approver User?       @relation("OrderApprovedBy", fields: [approved_by], references: [user_id])
+  lines    OrderLine[]
+
+  @@index([party_id, status])
+  @@index([branch_id, created_at])
+}
+
+// ============================================================================
+// 12. ORDER LINE
+// ============================================================================
+
+model OrderLine {
+  line_id        String  @id @default(uuid())
+  order_id       String
+  sku_id         String
+  qty            Int
+  dispatched_qty Int     @default(0)
+  agreed_price   Decimal @db.Decimal(14, 2)
+  discount       Decimal @default(0) @db.Decimal(14, 2)
+  tax_rate       Decimal @default(18.00) @db.Decimal(5, 2)
+
+  order          SalesOrder     @relation(fields: [order_id], references: [order_id], onDelete: Cascade)
+  sku            SKU            @relation(fields: [sku_id], references: [sku_id])
+  reservations   Reservation[]
+  dispatch_lines DispatchLine[]
+
+  @@index([order_id])
+}
+
+// ============================================================================
+// 13. RESERVATION
+// ============================================================================
+
+model Reservation {
+  reservation_id String            @id @default(uuid())
+  line_id        String
+  device_id      String
+  status         ReservationStatus @default(ACTIVE)
+  expires_at     DateTime
+  created_at     DateTime          @default(now())
+
+  order_line OrderLine @relation(fields: [line_id], references: [line_id], onDelete: Cascade)
+  device     Device    @relation(fields: [device_id], references: [device_id])
+
+  @@index([device_id, status])
+  @@index([line_id, status])
+}
+
+// ============================================================================
+// 14. DISPATCH LINE
+// ============================================================================
+
+model DispatchLine {
+  dispatch_id   String   @id @default(uuid())
+  line_id       String
+  device_id     String
+  dispatched_at DateTime @default(now())
+  dispatched_by String
+
+  order_line    OrderLine     @relation(fields: [line_id], references: [line_id])
+  device        Device        @relation(fields: [device_id], references: [device_id])
+  dispatcher    User          @relation("DispatchedBy", fields: [dispatched_by], references: [user_id])
+  invoice_lines InvoiceLine[]
+
+  @@index([line_id])
+  @@index([device_id])
+}
+
+// ============================================================================
+// 15. INVOICE
+// ============================================================================
+
+model Invoice {
+  invoice_id     String        @id @default(uuid())
+  invoice_number String        @unique
+  party_id       String
+  branch_id      String
+  channel        SalesChannel
+  net_amount     Decimal       @db.Decimal(14, 2)
+  discount       Decimal       @default(0) @db.Decimal(14, 2)
+  tax            Decimal       @db.Decimal(14, 2)
+  total          Decimal       @db.Decimal(14, 2)
+  status         InvoiceStatus @default(UNPAID)
+  due_date       DateTime?
+  pdf_url        String?
+  parent_inv_id  String?
+  created_at     DateTime      @default(now())
+  updated_at     DateTime      @updatedAt
+
+  party       Party               @relation(fields: [party_id], references: [party_id])
+  branch      Branch              @relation(fields: [branch_id], references: [branch_id])
+  parent      Invoice?            @relation("CreditNoteParent", fields: [parent_inv_id], references: [invoice_id])
+  children    Invoice[]           @relation("CreditNoteParent")
+  lines       InvoiceLine[]
+  allocations PaymentAllocation[]
+
+  @@index([party_id, status])
+  @@index([branch_id, created_at])
+  @@index([due_date, status])
+  @@index([created_at])
+}
+
+// ============================================================================
+// 16. INVOICE LINE
+// ============================================================================
+
+model InvoiceLine {
+  inv_line_id   String  @id @default(uuid())
+  invoice_id    String
+  device_id     String
+  dispatch_id   String?
+  price         Decimal @db.Decimal(14, 2)
+  discount      Decimal @default(0) @db.Decimal(14, 2)
+  tax           Decimal @db.Decimal(14, 2)
+  cost_snapshot Decimal @db.Decimal(14, 2)
+
+  invoice       Invoice       @relation(fields: [invoice_id], references: [invoice_id], onDelete: Cascade)
+  device        Device        @relation(fields: [device_id], references: [device_id])
+  dispatch      DispatchLine? @relation(fields: [dispatch_id], references: [dispatch_id])
+  return_claims ReturnClaim[]
+
+  @@index([invoice_id])
+  @@index([device_id])
+}
+
+// ============================================================================
+// 17. PAYMENT
+// ============================================================================
+
+model Payment {
+  payment_id   String        @id @default(uuid())
+  method       PaymentMethod
+  amount       Decimal       @db.Decimal(14, 2)
+  external_ref String        @unique
+  is_reversal  Boolean       @default(false)
+  reverses_id  String?
+  received_at  DateTime      @default(now())
+  shift_id     String?
+  party_id     String
+  notes        String?
+  created_at   DateTime      @default(now())
+
+  shift       Shift?              @relation(fields: [shift_id], references: [shift_id])
+  party       Party               @relation(fields: [party_id], references: [party_id])
+  reverses    Payment?            @relation("PaymentReversal", fields: [reverses_id], references: [payment_id])
+  reversed_by Payment[]           @relation("PaymentReversal")
+  allocations PaymentAllocation[]
+
+  @@index([party_id, received_at])
+  @@index([shift_id])
+}
+
+// ============================================================================
+// 18. PAYMENT ALLOCATION
+// ============================================================================
+
+model PaymentAllocation {
+  alloc_id   String   @id @default(uuid())
+  payment_id String
+  invoice_id String
+  amount     Decimal  @db.Decimal(14, 2)
+  created_at DateTime @default(now())
+
+  payment Payment @relation(fields: [payment_id], references: [payment_id])
+  invoice Invoice @relation(fields: [invoice_id], references: [invoice_id])
+
+  @@index([payment_id])
+  @@index([invoice_id])
+}
+
+// ============================================================================
+// 19. SHIFT
+// ============================================================================
+
+model Shift {
+  shift_id      String    @id @default(uuid())
+  branch_id     String
+  cashier_id    String
+  opening_cash  Decimal   @default(0) @db.Decimal(14, 2)
+  opened_at     DateTime  @default(now())
+  closed_at     DateTime?
+  expected_cash Decimal?  @db.Decimal(14, 2)
+  actual_cash   Decimal?  @db.Decimal(14, 2)
+  expected_upi  Decimal?  @db.Decimal(14, 2)
+  variance      Decimal?  @db.Decimal(14, 2)
+  notes         String?
+
+  branch   Branch    @relation(fields: [branch_id], references: [branch_id])
+  cashier  User      @relation(fields: [cashier_id], references: [user_id])
+  payments Payment[]
+
+  @@index([cashier_id, closed_at])
+  @@index([branch_id, opened_at])
+}
+
+// ============================================================================
+// 20. RETURN CLAIM
+// ============================================================================
+
+model ReturnClaim {
+  return_id             String        @id @default(uuid())
+  inv_line_id           String
+  device_id             String
+  fault                 String
+  category              String?
+  status_history        Json?
+  warranty_start        DateTime?
+  warranty_end          DateTime?
+  condition             String
+  outcome               ReturnOutcome @default(PENDING)
+  refund_amount         Decimal?      @db.Decimal(14, 2)
+  refund_processed      Boolean       @default(false)
+  credit_note_id        String?
+  replacement_device_id String?
+  inspected_at          DateTime?
+  inspection_notes      String?
+  attachment_url        String?
+  created_at            DateTime      @default(now())
+  updated_at            DateTime      @updatedAt
+
+  invoice_line       InvoiceLine @relation(fields: [inv_line_id], references: [inv_line_id])
+  device             Device      @relation("ReturnedDevice", fields: [device_id], references: [device_id])
+  replacement_device Device?     @relation("ReplacementDevice", fields: [replacement_device_id], references: [device_id])
+
+  @@index([inv_line_id])
+  @@index([device_id])
+  @@index([outcome])
+}
+
+// ============================================================================
+// 21. AUDIT LOG
+// ============================================================================
+
+model AuditLog {
+  log_id      String   @id @default(uuid())
+  user_id     String?
+  action      String
+  reason      String?
+  entity_name String
+  entity_id   String
+  metadata    Json?
+  created_at  DateTime @default(now())
+
+  user User? @relation(fields: [user_id], references: [user_id])
+
+  @@index([entity_name, entity_id])
+  @@index([user_id, created_at])
+  @@index([action])
+  @@index([created_at])
+}
+
+// ============================================================================
+// SUPPORTING: DISCOUNT APPROVAL & IDEMPOTENCY KEYS
+// ============================================================================
+
+model DiscountApproval {
+  approval_id     String         @id @default(uuid())
+  sku_id          String?
+  device_id       String?
+  requested_by    String
+  decided_by      String?
+  original_price  Decimal        @db.Decimal(14, 2)
+  requested_price Decimal        @db.Decimal(14, 2)
+  reason          String
+  status          ApprovalStatus @default(PENDING)
+  created_at      DateTime       @default(now())
+  decided_at      DateTime?
+
+  requester User  @relation("ApprovalRequestedBy", fields: [requested_by], references: [user_id])
+  decider   User? @relation("ApprovalDecidedBy", fields: [decided_by], references: [user_id])
+
+  @@index([status, created_at])
+}
+
+model IdempotencyKey {
+  key           String   @id
+  endpoint      String
+  status_code   Int
+  response_body Json
+  created_at    DateTime @default(now())
+
+  @@index([created_at])
+}
+
+// ============================================================================
+// DEPARTMENT DISTRIBUTION: BUYING REQUESTS & TRANSFERS
+// ============================================================================
+
+model BuyingRequest {
+  request_id     String              @id @default(uuid())
+  request_number String              @unique
+  department     DepartmentType
+  requested_by   String
+  status         BuyingRequestStatus @default(PENDING)
+  notes          String?
+  reviewed_by    String?
+  reviewed_at    DateTime?
+  created_at     DateTime            @default(now())
+  updated_at     DateTime            @updatedAt
+
+  items     BuyingRequestItem[]
+  transfers DepartmentTransfer[]
+
+  @@index([department, status])
+  @@index([created_at])
+}
+
+model BuyingRequestItem {
+  item_id       String @id @default(uuid())
+  request_id    String
+  sku_id        String
+  requested_qty Int
+  approved_qty  Int    @default(0)
+
+  request BuyingRequest @relation(fields: [request_id], references: [request_id], onDelete: Cascade)
+
+  @@index([request_id])
+  @@index([sku_id])
+}
+
+model DepartmentTransfer {
+  transfer_id     String             @id @default(uuid())
+  transfer_number String             @unique
+  request_id      String?
+  from_department DepartmentType     @default(WAREHOUSE)
+  to_department   DepartmentType
+  status          DeptTransferStatus @default(PENDING)
+  created_by      String
+  dispatched_by   String?
+  received_by     String?
+  dispatched_at   DateTime?
+  received_at     DateTime?
+  notes           String?
+  created_at      DateTime           @default(now())
+  updated_at      DateTime           @updatedAt
+
+  request BuyingRequest?           @relation(fields: [request_id], references: [request_id])
+  items   DepartmentTransferItem[]
+
+  @@index([to_department, status])
+  @@index([from_department, status])
+  @@index([created_at])
+}
+
+model DepartmentTransferItem {
+  item_id            String    @id @default(uuid())
+  transfer_id        String
+  device_id          String
+  status             String    @default("PENDING")
+  confirmed_by       String?
+  confirmed_at       DateTime?
+  discrepancy_reason String?
+
+  transfer DepartmentTransfer @relation(fields: [transfer_id], references: [transfer_id], onDelete: Cascade)
+  device   Device             @relation(fields: [device_id], references: [device_id])
+
+  @@unique([transfer_id, device_id])
+  @@index([device_id])
+}
+
+// ============================================================================
+// PHASE 2+ UPGRADE: NOTIFICATIONS, EXPENSES & USER PREFERENCES
+// ============================================================================
+
+enum NotificationSeverity {
+  INFO
+  WARNING
+  CRITICAL
+}
+
+model Notification {
+  notification_id String               @id @default(uuid())
+  user_id         String?
+  role            UserRole?
+  branch_id       String?
+  type            String
+  severity        NotificationSeverity @default(INFO)
+  title           String
+  message         String
+  entity_name     String?
+  entity_id       String?
+  link_path       String?
+  is_read         Boolean              @default(false)
+  created_at      DateTime             @default(now())
+
+  @@index([role, is_read, created_at])
+  @@index([user_id, is_read])
+  @@index([type, entity_id])
+}
+
+model Expense {
+  expense_id  String   @id @default(uuid())
+  branch_id   String
+  category    String
+  description String
+  amount      Decimal  @db.Decimal(14, 2)
+  incurred_at DateTime @default(now())
+  created_by  String
+  created_at  DateTime @default(now())
+
+  @@index([branch_id, incurred_at])
+  @@index([category])
+}
+
+model UserPreference {
+  pref_id           String   @id @default(uuid())
+  user_id           String   @unique
+  theme             String   @default("dark")
+  sidebar_collapsed Boolean  @default(false)
+  dashboard_widgets Json?
+  recent_records    Json?
+  updated_at        DateTime @updatedAt
+}
